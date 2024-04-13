@@ -78,6 +78,7 @@ pub use crate::path_buffer::{PathBuffer, PathBufferSlice};
 pub use crate::polygon::{IdPolygon, Polygon};
 
 use core::fmt;
+use std::ops::{Index, IndexMut, Neg, Not};
 use math::Point;
 
 pub mod traits {
@@ -226,13 +227,6 @@ pub enum Side {
 }
 
 impl Side {
-    #[inline]
-    pub fn opposite(self) -> Self {
-        match self {
-            Side::Positive => Side::Negative,
-            Side::Negative => Side::Positive,
-        }
-    }
 
     #[inline]
     pub fn is_positive(self) -> bool {
@@ -250,6 +244,31 @@ impl Side {
             Side::Positive => 1.0,
             Side::Negative => -1.0,
         }
+    }
+}
+
+impl Not for Side {
+    type Output = Side;
+
+    fn not(self) -> Self::Output {
+        match self {
+            Side::Positive => Side::Negative,
+            Side::Negative => Side::Positive,
+        }
+    }
+}
+
+impl<T, const N: usize> Index<Side> for [T; N] {
+    type Output = T;
+
+    fn index(&self, index: Side) -> &Self::Output {
+        &self[index as usize]
+    }
+}
+
+impl<T, const N: usize> IndexMut<Side> for [T; N] {
+    fn index_mut(&mut self, index: Side) -> &mut Self::Output {
+        &mut self[index as usize]
     }
 }
 

@@ -307,6 +307,16 @@ pub enum Orientation {
     Vertical,
 }
 
+/// Vertical or Horizontal.
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serialization", derive(Serialize, Deserialize))]
+pub enum StrokeAlignment {
+    Center,
+    Positive,
+    Negative,
+}
+
+
 /// Parameters for the tessellator.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serialization", derive(Serialize, Deserialize))]
@@ -349,6 +359,8 @@ pub struct StrokeOptions {
     /// See [Flattening and tolerance](index.html#flattening-and-tolerance).
     /// Default value: `StrokeOptions::DEFAULT_TOLERANCE`.
     pub tolerance: f32,
+
+    pub alignment: StrokeAlignment,
 }
 
 impl StrokeOptions {
@@ -364,6 +376,7 @@ impl StrokeOptions {
     pub const DEFAULT_LINE_JOIN: LineJoin = LineJoin::Miter;
     pub const DEFAULT_LINE_WIDTH: f32 = 1.0;
     pub const DEFAULT_TOLERANCE: f32 = 0.1;
+    pub const DEFAULT_ALIGNMENT: StrokeAlignment = StrokeAlignment::Center;
 
     pub const DEFAULT: Self = StrokeOptions {
         start_cap: Self::DEFAULT_LINE_CAP,
@@ -373,6 +386,7 @@ impl StrokeOptions {
         variable_line_width: None,
         miter_limit: Self::DEFAULT_MITER_LIMIT,
         tolerance: Self::DEFAULT_TOLERANCE,
+        alignment: Self::DEFAULT_ALIGNMENT,
     };
 
     #[inline]
@@ -414,6 +428,12 @@ impl StrokeOptions {
     #[inline]
     pub const fn with_line_width(mut self, width: f32) -> Self {
         self.line_width = width;
+        self
+    }
+
+    #[inline]
+    pub const fn with_alignment(mut self, alignment: StrokeAlignment) -> Self {
+        self.alignment = alignment;
         self
     }
 

@@ -196,6 +196,7 @@ pub use crate::error::GeometryBuilderError;
 use core::convert::From;
 use core::ops::Add;
 use alloc::vec::Vec;
+use crate::geom::Vector;
 
 /// An interface separating tessellators and other geometry generation algorithms from the
 /// actual vertex construction.
@@ -252,6 +253,8 @@ pub trait StrokeGeometryBuilder: GeometryBuilder {
     /// This method can only be called between begin_geometry and end_geometry.
     fn add_stroke_vertex(&mut self, vertex: StrokeVertex)
         -> Result<VertexId, GeometryBuilderError>;
+
+    fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32);
 }
 
 /// Structure that holds the vertex and index data.
@@ -262,6 +265,7 @@ pub trait StrokeGeometryBuilder: GeometryBuilder {
 pub struct VertexBuffers<OutputVertex, OutputIndex> {
     pub vertices: Vec<OutputVertex>,
     pub indices: Vec<OutputIndex>,
+    pub points: Vec<(Point, Point, f32)>,
 }
 
 impl<OutputVertex, OutputIndex> VertexBuffers<OutputVertex, OutputIndex> {
@@ -275,6 +279,7 @@ impl<OutputVertex, OutputIndex> VertexBuffers<OutputVertex, OutputIndex> {
         VertexBuffers {
             vertices: Vec::with_capacity(num_vertices),
             indices: Vec::with_capacity(num_indices),
+            points: Vec::new(),
         }
     }
 }
@@ -366,6 +371,10 @@ impl<B: StrokeGeometryBuilder> StrokeGeometryBuilder for InvertWinding<B> {
         vertex: StrokeVertex,
     ) -> Result<VertexId, GeometryBuilderError> {
         self.0.add_stroke_vertex(vertex)
+    }
+
+    fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {
+        todo!()
     }
 }
 
@@ -497,6 +506,10 @@ where
         }
         Ok(VertexId((len - 1) as Index))
     }
+
+    fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {
+        self.buffers.points.push((start, end, offset));
+    }
 }
 
 /// A geometry builder that does not output any geometry.
@@ -543,6 +556,10 @@ impl StrokeGeometryBuilder for NoOutput {
         }
         self.next_vertex += 1;
         Ok(VertexId(self.next_vertex - 1))
+    }
+
+    fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {
+        todo!()
     }
 }
 

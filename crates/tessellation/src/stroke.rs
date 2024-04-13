@@ -12,19 +12,15 @@ use crate::path::private::DebugValidator;
 use crate::path::{
     AttributeStore, Attributes, EndpointId, IdEvent, PathEvent, PathSlice, PositionStore, Winding,
 };
-use crate::{
-    LineCap, LineJoin, Side, SimpleAttributeStore, StrokeGeometryBuilder, StrokeOptions,
-    TessellationError, TessellationResult, VertexId, VertexSource,
-};
+use crate::{LineCap, LineJoin, Side, SimpleAttributeStore, StrokeAlignment, StrokeGeometryBuilder, StrokeOptions, TessellationError, TessellationResult, VertexId, VertexSource};
 
 use core::f32::consts::PI;
 use alloc::vec::Vec;
 
 #[cfg(not(feature = "std"))]
 use num_traits::Float;
-
-const SIDE_POSITIVE: usize = 0;
-const SIDE_NEGATIVE: usize = 1;
+use num_traits::ToPrimitive;
+use lyon_path::builder::BorderRadii;
 
 macro_rules! nan_check {
     ($($v:expr),+) => { $(debug_assert!(!$v.is_nan());)+ };
@@ -133,7 +129,7 @@ impl StrokeTessellator {
         let mut buffer = Vec::new();
         let builder = StrokeBuilderImpl::new(options, &mut buffer, builder);
 
-        builder.tessellate_fw(input)
+        builder.tessellate_fixed_width(input)
     }
 
     /// Compute the tessellation from a path iterator.
@@ -322,6 +318,8 @@ pub(crate) struct EndpointData {
     pub half_width: f32,
     pub advancement: f32,
     pub line_join: LineJoin,
+    pub alignment: StrokeAlignment,
+    pub width: f32,
     pub src: VertexSource,
     pub side_points: [SidePoints; 2],
     pub fold: [bool; 2],
@@ -335,6 +333,8 @@ impl Default for EndpointData {
             half_width: f32::NAN,
             advancement: f32::NAN,
             line_join: LineJoin::Miter,
+            alignment: StrokeAlignment::Center,
+            width: f32::NAN,
             src: VertexSource::Endpoint {
                 id: EndpointId::INVALID,
             },
@@ -419,7 +419,7 @@ impl<'l> PathBuilder for StrokeBuilder<'l> {
             self.builder.begin(to, id, width, self.attrib_store);
             self.prev = (to, id, width);
         } else {
-            self.builder.begin_fw(to, id, self.attrib_store);
+            self.builder.begin_fixed_width(to, id, self.attrib_store);
             self.prev = (to, id, self.builder.options.line_width);
         }
 
@@ -439,7 +439,7 @@ impl<'l> PathBuilder for StrokeBuilder<'l> {
             self.builder.line_to(to, id, width, self.attrib_store);
             self.prev = (to, id, width);
         } else {
-            self.builder.line_to_fw(to, id, self.attrib_store);
+            self.builder.line_to_fixed_width(to, id, self.attrib_store);
             self.prev = (to, id, self.builder.options.line_width);
         }
 
@@ -613,6 +613,7 @@ impl<'l> StrokeBuilderImpl<'l> {
                 position_on_path: zero,
                 normal: vector(0.0, 0.0),
                 half_width: options.line_width * 0.5,
+                width: options.line_width,
                 advancement: 0.0,
                 buffer: attrib_buffer,
                 side: Side::Negative,
@@ -620,6 +621,7 @@ impl<'l> StrokeBuilderImpl<'l> {
                     id: EndpointId::INVALID,
                 },
                 buffer_is_valid: false,
+                alignment: options.alignment,
             },
             point_buffer: PointBuffer::new(),
             firsts: ArrayVec::new(),
@@ -869,7 +871,7 @@ impl<'l> StrokeBuilderImpl<'l> {
     }
 
     /// Compute the tessellation from a path iterator.
-    pub(crate) fn tessellate_fw(
+    pub(crate) fn tessellate_fixed_width(
         mut self,
         input: impl IntoIterator<Item = PathEvent>,
     ) -> TessellationResult {
@@ -887,13 +889,13 @@ impl<'l> StrokeBuilderImpl<'l> {
                 PathEvent::Begin { at } => {
                     validator.begin();
                     current_position = at;
-                    self.begin_fw(at, id, &());
+                    self.begin_fixed_width(at, id, &());
                     id.0 += 1;
                 }
                 PathEvent::Line { to, .. } => {
                     validator.edge();
                     current_position = to;
-                    self.line_to_fw(to, id, &());
+                    self.line_to_fixed_width(to, id, &());
                     id.0 += 1;
                 }
                 PathEvent::Quadratic { ctrl, to, .. } => {
@@ -912,9 +914,7 @@ impl<'l> StrokeBuilderImpl<'l> {
 
                     id.0 += 1;
                 }
-                PathEvent::Cubic {
-                    ctrl1, ctrl2, to, ..
-                } => {
+                PathEvent::Cubic { ctrl1, ctrl2, to, .. } => {
                     validator.edge();
                     let prev_id = EndpointId(id.0 - 1);
 
@@ -1066,7 +1066,7 @@ impl<'l> StrokeBuilderImpl<'l> {
         });
     }
 
-    pub(crate) fn begin_fw(
+    pub(crate) fn begin_fixed_width(
         &mut self,
         position: Point,
         endpoint: EndpointId,
@@ -1077,6 +1077,8 @@ impl<'l> StrokeBuilderImpl<'l> {
             EndpointData {
                 position,
                 half_width: self.options.line_width * 0.5,
+                width: self.options.line_width,
+                alignment: self.options.alignment,
                 advancement: self.sub_path_start_advancement,
                 line_join: self.options.line_join,
                 src: VertexSource::Endpoint { id: endpoint },
@@ -1086,17 +1088,18 @@ impl<'l> StrokeBuilderImpl<'l> {
         );
     }
 
-    pub(crate) fn line_to_fw(
+    pub(crate) fn line_to_fixed_width(
         &mut self,
         to: Point,
         endpoint: EndpointId,
         attributes: &dyn AttributeStore,
     ) {
-        let half_width = self.options.line_width * 0.5;
         self.fixed_width_step(
             EndpointData {
                 position: to,
-                half_width,
+                half_width: self.options.line_width * 0.5,
+                width: self.options.line_width,
+                alignment: self.options.alignment,
                 line_join: self.options.line_join,
                 src: VertexSource::Endpoint { id: endpoint },
                 ..Default::default()
@@ -1132,6 +1135,8 @@ impl<'l> StrokeBuilderImpl<'l> {
                         position,
                         half_width,
                         line_join: self.options.line_join,
+                        alignment: self.options.alignment,
+                        width: self.options.line_width,
                         src,
                         is_flattening_step,
                         ..Default::default()
@@ -1167,6 +1172,8 @@ impl<'l> StrokeBuilderImpl<'l> {
                     position: line.to,
                     half_width,
                     line_join: self.options.line_join,
+                    width: self.options.line_width,
+                    alignment: self.options.alignment,
                     src,
                     is_flattening_step,
                     ..Default::default()
@@ -1254,16 +1261,22 @@ impl<'l> StrokeBuilderImpl<'l> {
             self.vertex.half_width = p0.half_width;
             self.vertex.advancement = advancement;
             self.vertex.buffer_is_valid = false;
-            for side in 0..2 {
-                self.vertex.side = if side == SIDE_POSITIVE {
-                    Side::Positive
-                } else {
-                    Side::Negative
+
+            for side in [Side::Positive, Side::Negative] {
+                self.vertex.side = side;
+
+                let w = match (p0.alignment, side) {
+                    (StrokeAlignment::Center, _) => p0.half_width,
+                    (StrokeAlignment::Positive, Side::Positive) => p0.width,
+                    (StrokeAlignment::Negative, Side::Positive) => 0.0,
+                    (StrokeAlignment::Positive, Side::Negative) => 0.0,
+                    (StrokeAlignment::Negative, Side::Negative) => p0.width,
                 };
+
                 self.vertex.normal = if let Some(pos) = p0.side_points[side].single_vertex {
-                    (pos - p0.position) / p0.half_width
+                    (pos - p0.position) / if w != 0.0 { w } else { 1.0 } //.try_normalize().unwrap_or(vector(0.0, 0.0))
                 } else {
-                    (p0.side_points[side].next - p0.position) / p0.half_width
+                    (p0.side_points[side].next - p0.position) / if w != 0.0 { w } else { 1.0 } //.try_normalize().unwrap_or(vector(0.0, 0.0))
                 };
 
                 let vertex = self
@@ -1292,7 +1305,7 @@ impl<'l> StrokeBuilderImpl<'l> {
             LineCap::Square => {
                 // Even if there is no edge, if we are using square caps we have to place a square
                 // at the current position.
-                crate::stroke::tessellate_empty_square_cap(
+                tessellate_empty_square_cap(
                     point.position,
                     &mut self.vertex,
                     attributes,
@@ -1301,7 +1314,7 @@ impl<'l> StrokeBuilderImpl<'l> {
             }
             LineCap::Round => {
                 // Same thing for round caps.
-                crate::stroke::tessellate_empty_round_cap(
+                tessellate_empty_round_cap(
                     point.position,
                     &self.options,
                     &mut self.vertex,
@@ -1340,9 +1353,20 @@ impl<'l> StrokeBuilderImpl<'l> {
                 // side point positions for joins, so we haven't gotten to that in the case of
                 // the last edge.
                 let tangent = (p1.position - p0.position).normalize();
-                let n = vector(-tangent.y, tangent.x) * p1.half_width;
-                p1.side_points[SIDE_POSITIVE].prev = p1.position + n;
-                p1.side_points[SIDE_NEGATIVE].prev = p1.position - n;
+                let normal = vector(-tangent.y, tangent.x);
+
+                let (positive, negative) = match p1.alignment {
+                    StrokeAlignment::Center => (p1.half_width, p1.half_width),
+                    StrokeAlignment::Positive => (p1.width, 0.0),
+                    StrokeAlignment::Negative => (0.0, p1.width),
+                };
+
+                p1.side_points[Side::Positive].prev = p1.position + normal * positive;
+                p1.side_points[Side::Negative].prev = p1.position - normal * negative;
+
+                /*let n = vector(-tangent.y, tangent.x) * p1.half_width;
+                p1.side_points[Side::Positive].prev = p1.position + n;
+                p1.side_points[Side::Negative].prev = p1.position - n;*/
             }
 
             let is_first = count == 2;
@@ -1431,6 +1455,7 @@ impl<'l> StrokeBuilderImpl<'l> {
             } else {
                 false
             };
+
             if fast_path {
                 join.line_join = LineJoin::Miter;
                 // can fast-path.
@@ -1448,22 +1473,22 @@ impl<'l> StrokeBuilderImpl<'l> {
                     join,
                     &next,
                     self.options.miter_limit,
-                    SIDE_POSITIVE,
+                    Side::Positive,
                 );
                 compute_join_side_positions(
                     prev,
                     join,
                     &next,
                     self.options.miter_limit,
-                    SIDE_NEGATIVE,
+                    Side::Negative,
                 );
 
                 // Prevent folding when the other side is concave.
-                if join.side_points[SIDE_POSITIVE].single_vertex.is_some() {
-                    join.fold[SIDE_NEGATIVE] = false;
+                if join.side_points[Side::Positive].single_vertex.is_some() {
+                    join.fold[Side::Negative] = false;
                 }
-                if join.side_points[SIDE_NEGATIVE].single_vertex.is_some() {
-                    join.fold[SIDE_POSITIVE] = false;
+                if join.side_points[Side::Negative].single_vertex.is_some() {
+                    join.fold[Side::Positive] = false;
                 }
 
                 add_join_base_vertices(
@@ -1550,9 +1575,19 @@ impl<'l> StrokeBuilderImpl<'l> {
                 }
 
                 let tangent = edge / length;
-                let n = vector(-tangent.y, tangent.x) * next.half_width;
-                first.side_points[SIDE_POSITIVE].next = first.position + n;
-                first.side_points[SIDE_NEGATIVE].next = first.position - n;
+                let normal = vector(-tangent.y, tangent.x);
+                let (positive, negative) = match next.alignment {
+                    StrokeAlignment::Center => (next.half_width, next.half_width),
+                    StrokeAlignment::Positive => (next.width, 0.0),
+                    StrokeAlignment::Negative => (0.0, next.width),
+                };
+
+                first.side_points[Side::Positive].next = first.position + normal * positive;
+                first.side_points[Side::Negative].next = first.position - normal * negative;
+
+                /*let n = vector(-tangent.y, tangent.x) * next.half_width;
+                first.side_points[Side::Positive].next = first.position + n;
+                first.side_points[Side::Negative].next = first.position - n;*/
             }
         }
 
@@ -1562,35 +1597,26 @@ impl<'l> StrokeBuilderImpl<'l> {
             self.vertex.src = join.src;
             self.vertex.position_on_path = join.position;
             self.vertex.half_width = join.half_width;
+            self.vertex.alignment = join.alignment;
+            self.vertex.width = join.width;
             self.vertex.buffer_is_valid = false;
             // We can take the fast path if the join is a flattening step and
             // not at a sharp turn.
             let fast_path = if join.is_flattening_step {
                 let v0 = join.position - prev.position;
                 let v1 = next.position - join.position;
+
                 v0.dot(v1) > 0.0
             } else {
                 false
             };
+
             if fast_path {
                 join.line_join = LineJoin::Miter;
                 // can fast-path.
-                flattened_step(
-                    prev,
-                    join,
-                    &mut next,
-                    &mut self.vertex,
-                    attributes,
-                    self.output,
-                )?;
+                flattened_step(prev, join, &mut next, &mut self.vertex, attributes, self.output)?;
             } else {
-                compute_join_side_positions_fixed_width(
-                    prev,
-                    join,
-                    &next,
-                    self.options.miter_limit,
-                    &mut self.vertex,
-                )?;
+                compute_join_side_positions_fixed_width(prev, join, &next, self.options.miter_limit, &mut self.vertex)?;
 
                 add_join_base_vertices(
                     join,
@@ -1663,12 +1689,12 @@ fn compute_join_side_positions_fixed_width(
 
     let normal = compute_normal(prev_tangent, next_tangent);
     let (front_side, front_normal) = if prev_tangent.cross(next_tangent) >= 0.0 {
-        (SIDE_NEGATIVE, -normal)
+        (Side::Negative, -normal)
     } else {
-        (SIDE_POSITIVE, normal)
+        (Side::Positive, normal)
     };
 
-    let back_side = 1 - front_side;
+    let back_side = !front_side;
 
     // The folding code path's threshold is a tad too eager when dealing with flattened curves due to
     // how flattening can create segments that are much smaller than the line width. In practice the
@@ -1703,22 +1729,40 @@ fn compute_join_side_positions_fixed_width(
         }
     }
 
-    let n0 = vector(-prev_tangent.y, prev_tangent.x) * vertex.half_width;
+    let (positive, negative) = match vertex.alignment {
+        StrokeAlignment::Center => (vertex.half_width, vertex.half_width),
+        StrokeAlignment::Positive => (vertex.width, 0.0),
+        StrokeAlignment::Negative => (0.0, vertex.width),
+    };
+
+    let normal0 = vector(-prev_tangent.y, prev_tangent.x);
+    let normal1 = vector(-next_tangent.y, next_tangent.x);
+
+    join.side_points[Side::Positive].prev = join.position + normal0 * positive;
+    join.side_points[Side::Positive].next = join.position + normal1 * positive;
+
+    join.side_points[Side::Negative].prev = join.position - normal0 * negative;
+    join.side_points[Side::Negative].next = join.position - normal1 * negative;
+
+    /*let n0 = vector(-prev_tangent.y, prev_tangent.x) * vertex.half_width;
     let n1 = vector(-next_tangent.y, next_tangent.x) * vertex.half_width;
-    join.side_points[SIDE_POSITIVE].prev = join.position + n0;
-    join.side_points[SIDE_POSITIVE].next = join.position + n1;
-    join.side_points[SIDE_NEGATIVE].prev = join.position - n0;
-    join.side_points[SIDE_NEGATIVE].next = join.position - n1;
+    join.side_points[Side::Positive].prev = join.position + n0;
+    join.side_points[Side::Positive].next = join.position + n1;
+    join.side_points[Side::Negative].prev = join.position - n0;
+    join.side_points[Side::Negative].next = join.position - n1;*/
 
     if !fold {
         let miter_pos = [
-            join.position + normal * vertex.half_width,
-            join.position - normal * vertex.half_width,
+            join.position + normal * positive,
+            join.position - normal * negative,
+            //join.position + normal * vertex.half_width,
+            //join.position - normal * vertex.half_width,
         ];
 
         join.side_points[back_side].single_vertex = Some(miter_pos[back_side]);
         if unclipped_miter {
             join.side_points[front_side].single_vertex = Some(miter_pos[front_side]);
+
         } else if join.line_join == LineJoin::MiterClip {
             let n0 = join.side_points[front_side].prev - join.position;
             let n1 = join.side_points[front_side].next - join.position;
@@ -1770,20 +1814,26 @@ fn flattened_step(
 
     vertex.advancement = join.advancement;
 
-    let p0 = join.position + normal * vertex.half_width;
+    let (positive, negative) = match vertex.alignment {
+        StrokeAlignment::Center => (vertex.half_width, vertex.half_width),
+        StrokeAlignment::Positive => (vertex.width, 0.0),
+        StrokeAlignment::Negative => (0.0, vertex.width),
+    };
+
+    let p0 = join.position + normal * positive;
     nan_check!(p0);
-    join.side_points[SIDE_POSITIVE].prev = p0;
-    join.side_points[SIDE_POSITIVE].next = p0;
-    join.side_points[SIDE_POSITIVE].single_vertex = Some(p0);
+    join.side_points[Side::Positive].prev = p0;
+    join.side_points[Side::Positive].next = p0;
+    join.side_points[Side::Positive].single_vertex = Some(p0);
 
-    let p1 = join.position - normal * vertex.half_width;
+    let p1 = join.position - normal * negative;
     nan_check!(p1);
-    join.side_points[SIDE_NEGATIVE].prev = p1;
-    join.side_points[SIDE_NEGATIVE].next = p1;
-    join.side_points[SIDE_NEGATIVE].single_vertex = Some(p1);
+    join.side_points[Side::Negative].prev = p1;
+    join.side_points[Side::Negative].next = p1;
+    join.side_points[Side::Negative].single_vertex = Some(p1);
 
-    let v0 = p0 - prev.side_points[SIDE_POSITIVE].next;
-    let v1 = p1 - prev.side_points[SIDE_NEGATIVE].next;
+    let v0 = p0 - prev.side_points[Side::Positive].next;
+    let v1 = p1 - prev.side_points[Side::Negative].next;
     if prev_edge.dot(v0) < 0.0 && prev_edge.dot(v1) < 0.0 {
         return Ok(true);
     }
@@ -1796,11 +1846,11 @@ fn flattened_step(
     vertex.side = Side::Negative;
     let neg_vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
-    join.side_points[SIDE_POSITIVE].prev_vertex = pos_vertex;
-    join.side_points[SIDE_POSITIVE].next_vertex = pos_vertex;
+    join.side_points[Side::Positive].prev_vertex = pos_vertex;
+    join.side_points[Side::Positive].next_vertex = pos_vertex;
 
-    join.side_points[SIDE_NEGATIVE].prev_vertex = neg_vertex;
-    join.side_points[SIDE_NEGATIVE].next_vertex = neg_vertex;
+    join.side_points[Side::Negative].prev_vertex = neg_vertex;
+    join.side_points[Side::Negative].next_vertex = neg_vertex;
 
     Ok(false)
 }
@@ -1826,8 +1876,8 @@ fn compute_edge_attachment_positions(p0: &mut EndpointData, p1: &mut EndpointDat
 
     nan_check!(d, p0.half_width, p1.half_width, vwidth_angle);
 
-    compute_side_attachment_positions(p0, p1, edge_angle, vwidth_angle, SIDE_POSITIVE);
-    compute_side_attachment_positions(p0, p1, edge_angle, vwidth_angle, SIDE_NEGATIVE);
+    compute_side_attachment_positions(p0, p1, edge_angle, vwidth_angle, Side::Positive);
+    compute_side_attachment_positions(p0, p1, edge_angle, vwidth_angle, Side::Negative);
 
     if p1.advancement.is_nan() {
         nan_check!(p0.advancement, d);
@@ -1840,7 +1890,7 @@ fn compute_side_attachment_positions(
     p1: &mut EndpointData,
     edge_angle: f32,
     vwidth_angle: f32,
-    side: usize,
+    side: Side,
 ) {
     nan_check!(
         edge_angle,
@@ -1851,7 +1901,7 @@ fn compute_side_attachment_positions(
         p1.half_width
     );
 
-    let nl = side_sign(side);
+    let nl = side.to_f32();
 
     let normal_angle = edge_angle + nl * (PI * 0.5 + vwidth_angle);
     let normal = vector(normal_angle.cos(), normal_angle.sin());
@@ -1871,27 +1921,29 @@ fn add_edge_triangles(
     p1: &EndpointData,
     output: &mut dyn StrokeGeometryBuilder,
 ) {
-    let mut p0_neg = p0.side_points[SIDE_NEGATIVE].next_vertex;
-    let mut p0_pos = p0.side_points[SIDE_POSITIVE].next_vertex;
-    let mut p1_neg = p1.side_points[SIDE_NEGATIVE].prev_vertex;
-    let mut p1_pos = p1.side_points[SIDE_POSITIVE].prev_vertex;
+    let mut p0_neg = p0.side_points[Side::Negative].next_vertex;
+    let mut p0_pos = p0.side_points[Side::Positive].next_vertex;
+    let mut p1_neg = p1.side_points[Side::Negative].prev_vertex;
+    let mut p1_pos = p1.side_points[Side::Positive].prev_vertex;
 
-    if p0.fold[SIDE_POSITIVE] {
-        p0_neg = p0.side_points[SIDE_POSITIVE].prev_vertex;
+    if p0.fold[Side::Positive] {
+        p0_neg = p0.side_points[Side::Positive].prev_vertex;
     }
-    if p0.fold[SIDE_NEGATIVE] {
-        p0_pos = p0.side_points[SIDE_NEGATIVE].prev_vertex;
+    if p0.fold[Side::Negative] {
+        p0_pos = p0.side_points[Side::Negative].prev_vertex;
     }
-    if p1.fold[SIDE_POSITIVE] {
-        p1_neg = p1.side_points[SIDE_POSITIVE].next_vertex;
+    if p1.fold[Side::Positive] {
+        p1_neg = p1.side_points[Side::Positive].next_vertex;
     }
-    if p1.fold[SIDE_NEGATIVE] {
-        p1_pos = p1.side_points[SIDE_NEGATIVE].next_vertex;
+    if p1.fold[Side::Negative] {
+        p1_pos = p1.side_points[Side::Negative].next_vertex;
     }
 
     output.add_triangle(p0_neg, p0_pos, p1_pos);
+    output.add_triangle_direction(p0.position, p1.position, p0.advancement);
 
     output.add_triangle(p0_neg, p1_pos, p1_neg);
+    output.add_triangle_direction(p0.position, p1.position, p0.advancement);
 }
 
 #[cfg_attr(feature = "profiling", inline(never))]
@@ -1903,38 +1955,38 @@ fn tessellate_join(
     output: &mut dyn StrokeGeometryBuilder,
 ) -> Result<(), TessellationError> {
     let side_needs_join = [
-        join.side_points[SIDE_POSITIVE].single_vertex.is_none() && !join.fold[SIDE_NEGATIVE],
-        join.side_points[SIDE_NEGATIVE].single_vertex.is_none() && !join.fold[SIDE_POSITIVE],
+        join.side_points[Side::Positive].single_vertex.is_none() && !join.fold[Side::Negative],
+        join.side_points[Side::Negative].single_vertex.is_none() && !join.fold[Side::Positive],
     ];
 
-    if !join.fold[SIDE_POSITIVE] && !join.fold[SIDE_NEGATIVE] {
+    if !join.fold[Side::Positive] && !join.fold[Side::Negative] {
         // Tessellate the interior of the join.
         match side_needs_join {
             [true, true] => {
                 output.add_triangle(
-                    join.side_points[SIDE_POSITIVE].prev_vertex,
-                    join.side_points[SIDE_POSITIVE].next_vertex,
-                    join.side_points[SIDE_NEGATIVE].next_vertex,
+                    join.side_points[Side::Positive].prev_vertex,
+                    join.side_points[Side::Positive].next_vertex,
+                    join.side_points[Side::Negative].next_vertex,
                 );
 
                 output.add_triangle(
-                    join.side_points[SIDE_POSITIVE].prev_vertex,
-                    join.side_points[SIDE_NEGATIVE].next_vertex,
-                    join.side_points[SIDE_NEGATIVE].prev_vertex,
+                    join.side_points[Side::Positive].prev_vertex,
+                    join.side_points[Side::Negative].next_vertex,
+                    join.side_points[Side::Negative].prev_vertex,
                 );
             }
             [false, true] => {
                 output.add_triangle(
-                    join.side_points[SIDE_NEGATIVE].prev_vertex,
-                    join.side_points[SIDE_POSITIVE].prev_vertex,
-                    join.side_points[SIDE_NEGATIVE].next_vertex,
+                    join.side_points[Side::Negative].prev_vertex,
+                    join.side_points[Side::Positive].prev_vertex,
+                    join.side_points[Side::Negative].next_vertex,
                 );
             }
             [true, false] => {
                 output.add_triangle(
-                    join.side_points[SIDE_NEGATIVE].prev_vertex,
-                    join.side_points[SIDE_POSITIVE].prev_vertex,
-                    join.side_points[SIDE_POSITIVE].next_vertex,
+                    join.side_points[Side::Negative].prev_vertex,
+                    join.side_points[Side::Positive].prev_vertex,
+                    join.side_points[Side::Positive].next_vertex,
                 );
             }
             [false, false] => {}
@@ -1942,7 +1994,7 @@ fn tessellate_join(
     }
 
     // Tessellate the remaining specific shape for convex joins
-    for side in 0..2 {
+    for side in [Side::Positive, Side::Negative] {
         if !side_needs_join[side] {
             continue;
         }
@@ -1958,7 +2010,7 @@ fn tessellate_join(
 #[cfg_attr(feature = "profiling", inline(never))]
 fn tessellate_round_join(
     join: &mut EndpointData,
-    side: usize,
+    side: Side,
     options: &StrokeOptions,
     vertex: &mut StrokeVertexData,
     attributes: &dyn AttributeStore,
@@ -1972,7 +2024,7 @@ fn tessellate_round_join(
     let mut start_vertex = join.side_points[side].prev_vertex;
     let mut end_vertex = join.side_points[side].next_vertex;
 
-    let angle_sign = if side == SIDE_NEGATIVE { 1.0 } else { -1.0 };
+    let angle_sign = -side.to_f32();
 
     let mut start_angle = start_normal.angle_from_x_axis();
     let mut diff = start_angle.angle_to(end_normal.angle_from_x_axis());
@@ -1983,7 +2035,7 @@ fn tessellate_round_join(
     }
     let mut end_angle = start_angle + diff;
 
-    if side == SIDE_NEGATIVE {
+    if side == Side::Negative {
         // Flip to keep consistent winding order.
         core::mem::swap(&mut start_angle, &mut end_angle);
         core::mem::swap(&mut start_vertex, &mut end_vertex);
@@ -1994,13 +2046,9 @@ fn tessellate_round_join(
     let num_segments = (diff.radians.abs() / step).ceil();
     let num_subdivisions = num_segments.log2().round() as u32;
 
-    vertex.side = if side == SIDE_POSITIVE {
-        Side::Positive
-    } else {
-        Side::Negative
-    };
+    vertex.side = side;
 
-    crate::stroke::tessellate_arc(
+    tessellate_arc(
         (start_angle.radians, end_angle.radians),
         start_vertex,
         end_vertex,
@@ -2021,21 +2069,35 @@ fn add_join_base_vertices(
 ) -> Result<(), TessellationError> {
     vertex.side = side;
 
-    let side = match side {
-        Side::Positive => SIDE_POSITIVE,
-        Side::Negative => SIDE_NEGATIVE,
+    /*let side = match side {
+        Side::Positive => Side::Positive,
+        Side::Negative => Side::Negative,
+    };*/
+
+    let (positive, negative) = match join.alignment {
+        StrokeAlignment::Center => (join.half_width, join.half_width),
+        StrokeAlignment::Positive => (join.width, 0.0),
+        StrokeAlignment::Negative => (0.0, join.width),
+    };
+
+    let width = match side {
+        Side::Positive => positive,
+        Side::Negative => negative,
     };
 
     if let Some(pos) = join.side_points[side].single_vertex {
-        vertex.normal = (pos - join.position) / join.half_width;
+        vertex.normal = (pos - join.position) / if width != 0.0 { width } else { 1.0 };
+        //vertex.normal = (pos - join.position).try_normalize().unwrap_or(vector(0.0, 0.0));
         let vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
         join.side_points[side].prev_vertex = vertex;
         join.side_points[side].next_vertex = vertex;
     } else {
-        vertex.normal = (join.side_points[side].prev - join.position) / join.half_width;
+        vertex.normal = (join.side_points[side].prev - join.position) / if width != 0.0 { width } else { 1.0 };
+        //vertex.normal = (join.side_points[side].prev - join.position).try_normalize().unwrap_or(vector(0.0, 0.0));
         let prev_vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
-        vertex.normal = (join.side_points[side].next - join.position) / join.half_width;
+        vertex.normal = (join.side_points[side].next - join.position) / if width != 0.0 { width } else { 1.0 };
+        //vertex.normal = (join.side_points[side].next - join.position).try_normalize().unwrap_or(vector(0.0, 0.0));
         let next_vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
         join.side_points[side].prev_vertex = prev_vertex;
@@ -2053,13 +2115,13 @@ fn compute_join_side_positions(
     join: &mut EndpointData,
     next: &EndpointData,
     miter_limit: f32,
-    side: usize,
+    side: Side,
 ) {
     nan_check!(join.position);
     nan_check!(prev.side_points[side].next);
     nan_check!(join.side_points[side].next);
 
-    let sign = side_sign(side);
+    let sign = side.to_f32();
     let v0 = (join.side_points[side].prev - prev.side_points[side].next).normalize();
     let v1 = (next.side_points[side].prev - join.side_points[side].next).normalize();
     let inward = v0.cross(v1) * sign > 0.0;
@@ -2139,8 +2201,16 @@ fn tessellate_last_edge(
     let sides = [Side::Positive, Side::Negative];
 
     for side in 0..2 {
+        let w = match (p1.alignment, sides[side]) {
+            (StrokeAlignment::Center, _) => p1.half_width,
+            (StrokeAlignment::Positive, Side::Positive) => p1.width,
+            (StrokeAlignment::Negative, Side::Positive) => 0.0,
+            (StrokeAlignment::Positive, Side::Negative) => 0.0,
+            (StrokeAlignment::Negative, Side::Negative) => p1.width,
+        };
+
         vertex.side = sides[side];
-        vertex.normal = (p1.side_points[side].prev - p1.position) / p1.half_width;
+        vertex.normal = (p1.side_points[side].prev - p1.position) / if w != 0.0 { w } else { 1.0 }; //.try_normalize().unwrap_or(vector(0.0, 0.0));
         let prev_vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
         p1.side_points[side].prev_vertex = prev_vertex;
     }
@@ -2154,9 +2224,9 @@ fn tessellate_last_edge(
         crate::stroke::tessellate_round_cap(
             p1.position,
             p1.half_width,
-            p1.side_points[SIDE_POSITIVE].prev - p1.position,
-            p1.side_points[SIDE_POSITIVE].prev_vertex,
-            p1.side_points[SIDE_NEGATIVE].prev_vertex,
+            p1.side_points[Side::Positive].prev - p1.position,
+            p1.side_points[Side::Positive].prev_vertex,
+            p1.side_points[Side::Negative].prev_vertex,
             v,
             options,
             false,
@@ -2212,10 +2282,17 @@ fn tessellate_first_edge(
             side_position = intersection;
         }
 
+        let w = match (first.alignment, sides[side]) {
+            (StrokeAlignment::Center, _) => first.half_width,
+            (StrokeAlignment::Positive, Side::Positive) => first.width,
+            (StrokeAlignment::Negative, Side::Positive) => 0.0,
+            (StrokeAlignment::Positive, Side::Negative) => 0.0,
+            (StrokeAlignment::Negative, Side::Negative) => first.width,
+        };
+
         vertex.side = sides[side];
-        vertex.normal = (side_position - first.position) / first.half_width;
-        first.side_points[side].next_vertex =
-            output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
+        vertex.normal = (side_position - first.position) / if w != 0.0 { w } else { 1.0 }; //.try_normalize().unwrap_or(vector(0.0, 0.0));
+        first.side_points[side].next_vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
     }
 
     // Tessellate the edge between prev and join.
@@ -2225,9 +2302,9 @@ fn tessellate_first_edge(
         LineCap::Round => crate::stroke::tessellate_round_cap(
             first.position,
             first.half_width,
-            first.side_points[SIDE_NEGATIVE].next - first.position,
-            first.side_points[SIDE_NEGATIVE].next_vertex,
-            first.side_points[SIDE_POSITIVE].next_vertex,
+            first.side_points[Side::Negative].next - first.position,
+            first.side_points[Side::Negative].next_vertex,
+            first.side_points[Side::Positive].next_vertex,
             first.position - second.position,
             options,
             true,
@@ -2283,14 +2360,6 @@ fn get_clip_intersections(
 // miter_limit = (normal.length() * half_width) / (2.0 * half_width)
 fn miter_limit_is_exceeded(normal: Vector, miter_limit: f32) -> bool {
     normal.square_length() > miter_limit * miter_limit * 4.0
-}
-
-fn side_sign(side: usize) -> f32 {
-    if side == SIDE_NEGATIVE {
-        -1.0
-    } else {
-        1.0
-    }
 }
 
 // A fall-back that avoids off artifacts with zero-area rectangles as
@@ -2472,7 +2541,7 @@ pub(crate) fn tessellate_round_cap(
         output,
     )?;
 
-    vertex.side = first_side.opposite();
+    vertex.side = !first_side;
 
     tessellate_arc(
         (mid_angle.radians, end_angle.radians),
@@ -2620,6 +2689,8 @@ pub(crate) fn tessellate_arc(
 pub(crate) struct StrokeVertexData<'l> {
     pub(crate) position_on_path: Point,
     pub(crate) half_width: f32,
+    pub(crate) width: f32,
+    pub(crate) alignment: StrokeAlignment,
     pub(crate) normal: Vector,
     pub(crate) advancement: f32,
     pub(crate) side: Side,
@@ -2638,7 +2709,16 @@ impl<'a, 'b> StrokeVertex<'a, 'b> {
     /// The vertex position.
     #[inline]
     pub fn position(&self) -> Point {
-        self.0.position_on_path + self.0.normal * self.0.half_width
+        self.0.position_on_path + self.0.normal * match (self.0.alignment, self.0.side) {
+            (StrokeAlignment::Center, _) => {
+                self.0.half_width
+            }
+            (StrokeAlignment::Positive, Side::Positive) => self.0.width,
+            (StrokeAlignment::Negative, Side::Positive) => 0.0,
+
+            (StrokeAlignment::Positive, Side::Negative) => 0.0,
+            (StrokeAlignment::Negative, Side::Negative) => self.0.width,
+        }
     }
 
     /// Normal at this vertex.
@@ -2789,6 +2869,8 @@ fn test_path(path: PathSlice, options: &StrokeOptions, expected_triangle_count: 
             assert!(!attributes.advancement().is_nan());
             self.builder.add_stroke_vertex(attributes)
         }
+
+        fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {}
     }
 
     let mut buffers: VertexBuffers<Point, u16> = VertexBuffers::new();
@@ -2810,6 +2892,111 @@ fn test_path(path: PathSlice, options: &StrokeOptions, expected_triangle_count: 
             "Unexpected number of triangles"
         );
     }
+}
+
+#[cfg(test)]
+fn test_svg(path: PathSlice, options: &StrokeOptions, name: &'static str) {
+    use std::string::String;
+    use std::fs::File;
+    use core::fmt::Write;
+    use std::io::Write as _;
+
+    struct SvgBuilder<'l> {
+        svg: String,
+        svg_lines: String,
+        builder: SimpleBuffersBuilder<'l>,
+        name: &'static str,
+    }
+
+    impl<'l> GeometryBuilder for SvgBuilder<'l> {
+        fn begin_geometry(&mut self) {
+            writeln!(&mut self.svg, "<svg height='500' width='500' xmlns='http://www.w3.org/2000/svg'>");
+        }
+
+        fn end_geometry(&mut self) {
+            writeln!(&mut self.svg, "{}</svg>", self.svg_lines);
+
+            let mut file = File::create(self.name).unwrap();
+            file.write_all(self.svg.as_bytes()).unwrap();
+        }
+
+        fn add_triangle(&mut self, a: VertexId, b: VertexId, c: VertexId) {
+            let p0 = &self.builder.buffers().vertices[a.0 as usize];
+            let p1 = &self.builder.buffers().vertices[b.0 as usize];
+            let p2 = &self.builder.buffers().vertices[c.0 as usize];
+
+            let r = rand::random::<u32>() % 255;
+            let g = rand::random::<u32>() % 255;
+            let b = rand::random::<u32>() % 255;
+
+            writeln!(&mut self.svg, "    <polygon points='{},{} {},{} {},{}' style='fill:rgba({},{},{},1.0)'/>", p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, r, g, b);
+        }
+    }
+
+    impl<'l> StrokeGeometryBuilder for SvgBuilder<'l> {
+        fn add_stroke_vertex(&mut self, vertex: StrokeVertex) -> Result<VertexId, GeometryBuilderError> {
+            self.builder.add_stroke_vertex(vertex)
+        }
+
+        fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {
+            writeln!(&mut self.svg_lines, "    <line x1='{}' y1='{}' x2='{}' y2='{}' stroke='black'/>", start.x, start.y, end.x, end.y);
+        }
+    }
+
+    let mut buffers: VertexBuffers<Point, u16> = VertexBuffers::new();
+
+    let mut tess = StrokeTessellator::new();
+    tess.tessellate_path(
+        path,
+        options,
+        &mut SvgBuilder {
+            svg: String::new(),
+            svg_lines: String::new(),
+            builder: simple_builder(&mut buffers),
+            name,
+        },
+    )
+        .unwrap();
+}
+
+#[test]
+fn test_line() {
+    let mut builder = Path::builder_with_attributes(0);
+
+    /*builder.begin(point(100.0, 100.0), &[]);
+    builder.line_to(point(400.0, 100.0), &[]);
+    builder.line_to(point(400.0, 400.0), &[]);
+    builder.end(false);*/
+
+    builder.add_rounded_rectangle(
+        &Box2D { min: point(100.0, 100.0), max: point(400.0, 400.0) },
+        &BorderRadii::new(40.0),
+        Winding::Positive,
+        &[]
+    );
+
+    /*builder.add_rectangle(
+        &Box2D { min: point(100.0, 100.0), max: point(400.0, 400.0) },
+        Winding::Positive,
+        &[]
+    );*/
+
+    /*builder.add_circle(
+        point(250.0, 250.0),
+        150.0,
+        Winding::Positive,
+        &[]
+    );*/
+
+    let path = builder.build();
+
+    test_svg(
+        path.as_slice(),
+        &StrokeOptions::default()
+            .with_line_width(40.0)
+            .with_alignment(StrokeAlignment::Center),
+        "test.svg",
+    );
 }
 
 #[test]
@@ -2970,6 +3157,8 @@ fn test_too_many_vertices() {
             self.max_vertices -= 1;
             Ok(VertexId(self.max_vertices))
         }
+
+        fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {}
     }
 
     let mut path = Path::builder().with_svg();
@@ -3084,6 +3273,8 @@ fn stroke_vertex_source_01() {
 
             Ok(VertexId(id))
         }
+
+        fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {}
     }
 }
 
@@ -3200,6 +3391,8 @@ fn test_triangle_winding() {
 
             Ok(id)
         }
+
+        fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {}
     }
 
     let mut path = Path::builder().with_svg();
