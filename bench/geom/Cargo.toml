@@ -9,5 +9,5 @@ name = "path_bench"
 path = "src/main.rs"
 
 [dependencies]
-lyon = { path = "../../crates/lyon" }
+lyon_for_carbide = { path = "../../crates/lyon" }
 bencher = "0.1.1"

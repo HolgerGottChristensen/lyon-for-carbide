@@ -1,5 +1,5 @@
 [package]
-name = "lyon_extra"
+name = "lyon_extra_for_carbide"
 version = "1.0.1"
 description = "Various optional utilities for the lyon crate."
 authors = ["Nicolas Silva <nical@fastmail.com>"]
@@ -12,8 +12,8 @@ workspace = "../.."
 name = "lyon_extra"
 
 [features]
-serialization = ["lyon_path/serialization"]
+serialization = ["lyon_path_for_carbide/serialization"]
 
 [dependencies]
-lyon_path = { version = "1.0.0", path = "../path" }
+lyon_path_for_carbide = { version = "1.0.0", path = "../path" }
 thiserror = "1.0"

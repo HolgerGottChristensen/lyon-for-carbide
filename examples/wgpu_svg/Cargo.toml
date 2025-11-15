@@ -11,7 +11,7 @@ name = "wgpu_svg"
 path = "src/main.rs"
 
 [dependencies]
-lyon = { path = "../../crates/lyon", features = ["extra"] }
+lyon_for_carbide = { path = "../../crates/lyon", features = ["extra"] }
 
 clap = "2.32.0"
 wgpu = "0.13.1"

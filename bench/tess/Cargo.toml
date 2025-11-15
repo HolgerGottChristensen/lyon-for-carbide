@@ -10,9 +10,9 @@ path = "src/main.rs"
 
 [features]
 libtess2 = ["tess2-sys"]
-profiling = ["lyon/profiling"]
+profiling = ["lyon_for_carbide/profiling"]
 
 [dependencies]
-lyon = { path = "../../crates/lyon", features = ["extra"] }
+lyon_for_carbide = { path = "../../crates/lyon", features = ["extra"] }
 bencher = "0.1.1"
 tess2-sys = { version = "0.0.1", optional = true }

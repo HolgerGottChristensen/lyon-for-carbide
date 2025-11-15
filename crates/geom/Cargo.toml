@@ -1,5 +1,5 @@
 [package]
-name = "lyon_geom"
+name = "lyon_geom_for_carbide"
 version = "1.0.5"
 description = "2D quadratic and cubic bézier arcs and line segment math on top of euclid."
 authors = ["Nicolas Silva <nical@fastmail.com>"]
