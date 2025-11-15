@@ -1,6 +1,6 @@
 use lyon_path::{AttributeStore, Side};
 use lyon_path::math::{Point, Vector, vector};
-use crate::{StrokeAlignment, StrokeGeometryBuilder, StrokeOptions, TessellationError, VertexId};
+use crate::{StrokeGeometryBuilder, StrokeOptions, TessellationError, VertexId};
 use crate::stroke::stroke_vertex::{StrokeVertex, StrokeVertexData};
 use crate::stroke::util::{circle_flattening_step, tessellate_arc};
 
@@ -44,7 +44,21 @@ pub(crate) fn tessellate_round_cap(
     vertex.normal = edge_normal.normalize();
     let mid_vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
-    output.add_triangle(start_vertex, mid_vertex, end_vertex);
+    let start: Point;
+    let end: Point;
+    let offset: f32;
+
+    if is_start {
+        start = center + vertex.normal * radius;
+        end = center;
+        offset = -radius;
+    } else {
+        start = center;
+        end = center + vertex.normal * radius;
+        offset = vertex.advancement
+    }
+
+    StrokeGeometryBuilder::add_triangle(output, start_vertex, mid_vertex, end_vertex, start, end, offset);
 
     tessellate_arc(
         (start_angle.radians, mid_angle.radians),
@@ -52,6 +66,9 @@ pub(crate) fn tessellate_round_cap(
         mid_vertex,
         num_subdivisions,
         vertex,
+        start,
+        end,
+        offset,
         attributes,
         output,
     )?;
@@ -64,6 +81,9 @@ pub(crate) fn tessellate_round_cap(
         end_vertex,
         num_subdivisions,
         vertex,
+        start,
+        end,
+        offset,
         attributes,
         output,
     )?;
@@ -82,25 +102,25 @@ pub(crate) fn tessellate_empty_square_cap(
     vertex.normal = vector(1.0, 1.0);
     vertex.side = Side::Negative;
 
-    let a = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
+    let _a = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
     vertex.normal = vector(1.0, -1.0);
     vertex.side = Side::Positive;
 
-    let b = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
+    let _b = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
     vertex.normal = vector(-1.0, -1.0);
     vertex.side = Side::Positive;
 
-    let c = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
+    let _c = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
     vertex.normal = vector(-1.0, 1.0);
     vertex.side = Side::Negative;
 
-    let d = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
+    let _d = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
-    output.add_triangle(a, b, c);
-    output.add_triangle(a, c, d);
+    //output.add_triangle(a, b, c);
+    //output.add_triangle(a, c, d);
 
     Ok(())
 }

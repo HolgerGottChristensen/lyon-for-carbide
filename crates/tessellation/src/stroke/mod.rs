@@ -44,6 +44,24 @@ pub(crate) struct EndpointData {
     pub is_flattening_step: bool,
 }
 
+impl EndpointData {
+    pub(crate) fn positive_width(&self) -> f32 {
+        match self.alignment {
+            StrokeAlignment::Center => self.half_width,
+            StrokeAlignment::Positive => self.width,
+            StrokeAlignment::Negative => 0.0,
+        }
+    }
+
+    pub(crate) fn negative_width(&self) -> f32 {
+        match self.alignment {
+            StrokeAlignment::Center => self.half_width,
+            StrokeAlignment::Positive => 0.0,
+            StrokeAlignment::Negative => self.width,
+        }
+    }
+}
+
 impl Default for EndpointData {
     fn default() -> Self {
         EndpointData {
@@ -58,9 +76,9 @@ impl Default for EndpointData {
             },
             side_points: [SidePoints {
                 prev: point(f32::NAN, f32::NAN),
-                prev_vertex: VertexId(u32::MAX),
+                prev_vertex: VertexId::INVALID,
                 next: point(f32::NAN, f32::NAN),
-                next_vertex: VertexId(u32::MAX),
+                next_vertex: VertexId::INVALID,
                 single_vertex: None,
             }; 2],
             fold: [false, false],

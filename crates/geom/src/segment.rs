@@ -73,6 +73,7 @@ pub trait Segment: Copy + Sized {
     );
 }
 
+#[allow(dead_code)]
 pub trait BoundingBox {
     type Scalar: Scalar;
 

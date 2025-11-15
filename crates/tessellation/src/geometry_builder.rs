@@ -196,7 +196,6 @@ pub use crate::error::GeometryBuilderError;
 use core::convert::From;
 use core::ops::Add;
 use alloc::vec::Vec;
-use crate::geom::Vector;
 
 /// An interface separating tessellators and other geometry generation algorithms from the
 /// actual vertex construction.
@@ -254,7 +253,9 @@ pub trait StrokeGeometryBuilder: GeometryBuilder {
     fn add_stroke_vertex(&mut self, vertex: StrokeVertex)
         -> Result<VertexId, GeometryBuilderError>;
 
-    fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32);
+    fn add_triangle(&mut self, a: VertexId, b: VertexId, c: VertexId, _start: Point, _end: Point, _offset: f32) {
+        GeometryBuilder::add_triangle(self, a, b, c)
+    }
 }
 
 /// Structure that holds the vertex and index data.
@@ -373,7 +374,7 @@ impl<B: StrokeGeometryBuilder> StrokeGeometryBuilder for InvertWinding<B> {
         self.0.add_stroke_vertex(vertex)
     }
 
-    fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {
+    fn add_triangle(&mut self, _a: VertexId, _b: VertexId, _c: VertexId, _start: Point, _end: Point, _offset: f32) {
         todo!()
     }
 }
@@ -507,7 +508,8 @@ where
         Ok(VertexId((len - 1) as Index))
     }
 
-    fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {
+    fn add_triangle(&mut self, a: VertexId, b: VertexId, c: VertexId, start: Point, end: Point, offset: f32) {
+        <Self as GeometryBuilder>::add_triangle(self, a, b, c);
         self.buffers.points.push((start, end, offset));
     }
 }
@@ -558,7 +560,7 @@ impl StrokeGeometryBuilder for NoOutput {
         Ok(VertexId(self.next_vertex - 1))
     }
 
-    fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {
+    fn add_triangle(&mut self, _a: VertexId, _b: VertexId, _c: VertexId, _start: Point, _end: Point, _offset: f32) {
         todo!()
     }
 }

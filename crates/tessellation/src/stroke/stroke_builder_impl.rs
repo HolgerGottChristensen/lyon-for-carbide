@@ -27,6 +27,7 @@ pub(crate) struct StrokeBuilderImpl<'l> {
     may_need_empty_cap: bool,
 }
 
+#[allow(non_snake_case)]
 impl<'l> StrokeBuilderImpl<'l> {
     pub(crate) fn new(
         options: &StrokeOptions,
@@ -50,6 +51,8 @@ impl<'l> StrokeBuilderImpl<'l> {
             error: None,
             output,
             vertex: StrokeVertexData {
+                prev_position_on_path: None,
+                next_position_on_path: None,
                 position_on_path: zero,
                 normal: vector(0.0, 0.0),
                 half_width: options.line_width * 0.5,
@@ -86,13 +89,13 @@ impl<'l> StrokeBuilderImpl<'l> {
         attributes: &dyn AttributeStore,
     ) -> TessellationResult {
         if self.options.variable_line_width.is_some() {
-            self.tessellate_with_ids_vw(path, positions, attributes)
+            self.tessellate_with_ids__variable_width(path, positions, attributes)
         } else {
-            self.tessellate_with_ids_fw(path, positions, attributes)
+            self.tessellate_with_ids__fixed_width(path, positions, attributes)
         }
     }
 
-    fn tessellate_with_ids_vw(
+    fn tessellate_with_ids__variable_width(
         mut self,
         path: impl IntoIterator<Item = IdEvent>,
         positions: &impl PositionStore,
@@ -208,7 +211,7 @@ impl<'l> StrokeBuilderImpl<'l> {
         self.build()
     }
 
-    fn tessellate_with_ids_fw(
+    fn tessellate_with_ids__fixed_width(
         mut self,
         path: impl IntoIterator<Item = IdEvent>,
         positions: &impl PositionStore,
@@ -228,7 +231,7 @@ impl<'l> StrokeBuilderImpl<'l> {
                     current_endpoint = at;
                     current_position = positions.get_endpoint(at);
                     self.may_need_empty_cap = false;
-                    self.fixed_width_step(
+                    self.step__fixed_width(
                         EndpointData {
                             position: current_position,
                             half_width,
@@ -244,7 +247,7 @@ impl<'l> StrokeBuilderImpl<'l> {
                     validator.edge();
                     current_endpoint = to;
                     current_position = positions.get_endpoint(to);
-                    self.fixed_width_step(
+                    self.step__fixed_width(
                         EndpointData {
                             position: current_position,
                             half_width,
@@ -262,7 +265,7 @@ impl<'l> StrokeBuilderImpl<'l> {
                     current_endpoint = to;
                     current_position = positions.get_endpoint(to);
 
-                    self.quadratic_bezier_to_fw(
+                    self.quadratic_bezier_to__fixed_width(
                         &QuadraticBezierSegment {
                             from: from_pos,
                             ctrl: positions.get_control_point(ctrl),
@@ -282,7 +285,7 @@ impl<'l> StrokeBuilderImpl<'l> {
                     current_endpoint = to;
                     current_position = positions.get_endpoint(to);
 
-                    self.cubic_bezier_to_fw(
+                    self.cubic_bezier_to__fixed_width(
                         &CubicBezierSegment {
                             from: from_pos,
                             ctrl1: positions.get_control_point(ctrl1),
@@ -329,13 +332,13 @@ impl<'l> StrokeBuilderImpl<'l> {
                 PathEvent::Begin { at } => {
                     validator.begin();
                     current_position = at;
-                    self.begin_fixed_width(at, id, &());
+                    self.begin__fixed_width(at, id);
                     id.0 += 1;
                 }
                 PathEvent::Line { to, .. } => {
                     validator.edge();
                     current_position = to;
-                    self.line_to_fixed_width(to, id, &());
+                    self.line_to__fixed_width(to, id, &());
                     id.0 += 1;
                 }
                 PathEvent::Quadratic { ctrl, to, .. } => {
@@ -345,7 +348,7 @@ impl<'l> StrokeBuilderImpl<'l> {
                     current_position = to;
                     let prev_id = EndpointId(id.0 - 1);
 
-                    self.quadratic_bezier_to_fw(
+                    self.quadratic_bezier_to__fixed_width(
                         &QuadraticBezierSegment { from, ctrl, to },
                         prev_id,
                         id,
@@ -361,7 +364,7 @@ impl<'l> StrokeBuilderImpl<'l> {
                     let from = current_position;
                     current_position = to;
 
-                    self.cubic_bezier_to_fw(
+                    self.cubic_bezier_to__fixed_width(
                         &CubicBezierSegment {
                             from,
                             ctrl1,
@@ -391,6 +394,220 @@ impl<'l> StrokeBuilderImpl<'l> {
         self.build()
     }
 
+    pub(crate) fn end(&mut self, close: bool, attributes: &dyn AttributeStore) {
+        self.may_need_empty_cap |= close && self.point_buffer.count() == 1;
+        let e = if close && self.point_buffer.count() > 2 {
+            self.close(attributes)
+        } else {
+            self.end_with_caps(attributes)
+        };
+
+        if let Err(e) = e {
+            self.error(e);
+        }
+
+        self.point_buffer.clear();
+        self.firsts.clear();
+    }
+
+    pub(crate) fn build(self) -> TessellationResult {
+        if let Some(err) = self.error {
+            self.output.abort_geometry();
+            return Err(err);
+        }
+
+        self.output.end_geometry();
+
+        Ok(())
+    }
+
+    fn close(&mut self, attributes: &dyn AttributeStore) -> Result<(), TessellationError> {
+        if self.point_buffer.count() == 1 {
+            self.tessellate_empty_cap(attributes)?;
+        }
+
+        if self.point_buffer.count() <= 2 {
+            return Ok(());
+        }
+
+        assert!(!self.firsts.is_empty());
+
+        let mut p = self.firsts[0];
+        // Make sure we re-compute the advancement instead of using the one found at the
+        // beginning of the sub-path.
+        let advancement = p.advancement;
+        p.advancement = f32::NAN;
+        let segment_added = if self.options.variable_line_width.is_some() {
+            self.step_impl(p, attributes)?
+        } else {
+            self.step_impl__fixed_width(p, attributes)?
+        };
+
+        if !segment_added {
+            // The closing code relies on not skipping the edge from the first to
+            // the second point. In most case this is ensured by points not being
+            // added to self.firsts if they are not far enough apart. However there
+            // could still be a situation where the last point is placed in such
+            // a way that it is within merge range of both the first and second
+            // points.
+            // Fixing the position up ensures that even though we skip the edge to
+            // the first point, we don't skip the edge to the second one.
+            self.point_buffer.last_mut().position = p.position;
+        }
+
+        if self.firsts.len() >= 2 {
+            let p2 = self.firsts[1];
+            if self.options.variable_line_width.is_some() {
+                self.step_impl(p2, attributes)?;
+            } else {
+                self.step_impl__fixed_width(p2, attributes)?;
+            }
+
+            let (p0, p1) = self.point_buffer.last_two_mut();
+            // TODO: This is hacky: We re-create the first two vertices on the edge towards the second endpoint
+            // so that they use the advancement value of the start of the sub path instead of the end of the
+            // sub path as computed in the step_impl above.
+            self.vertex.src = p0.src;
+            self.vertex.position_on_path = p0.position;
+            self.vertex.half_width = p0.half_width;
+            self.vertex.advancement = advancement;
+            self.vertex.buffer_is_valid = false;
+
+            for side in [Side::Positive, Side::Negative] {
+                self.vertex.side = side;
+
+                let w = match (p0.alignment, side) {
+                    (StrokeAlignment::Center, _) => p0.half_width,
+
+                    (StrokeAlignment::Positive, Side::Positive) => p0.width,
+                    (StrokeAlignment::Negative, Side::Positive) => 1.0,
+
+                    (StrokeAlignment::Positive, Side::Negative) => 1.0,
+                    (StrokeAlignment::Negative, Side::Negative) => p0.width,
+                };
+
+                self.vertex.normal = if let Some(pos) = p0.side_points[side].single_vertex {
+                    (pos - p0.position) / w
+                } else {
+                    (p0.side_points[side].next - p0.position) / w
+                };
+
+                let vertex = self
+                    .output
+                    .add_stroke_vertex(StrokeVertex(&mut self.vertex, attributes))?;
+                p0.side_points[side].next_vertex = vertex;
+            }
+
+            add_edge_triangles(p0, p1, self.output);
+        }
+
+        Ok(())
+    }
+
+    #[cold]
+    fn tessellate_empty_cap(
+        &mut self,
+        attributes: &dyn AttributeStore,
+    ) -> Result<(), TessellationError> {
+        let point = self.point_buffer.get(0);
+        self.vertex.advancement = point.advancement;
+        self.vertex.src = point.src;
+        self.vertex.half_width = point.half_width;
+
+        match self.options.start_cap {
+            LineCap::Square => {
+                // Even if there is no edge, if we are using square caps we have to place a square
+                // at the current position.
+                tessellate_empty_square_cap(
+                    point.position,
+                    &mut self.vertex,
+                    attributes,
+                    self.output,
+                )?;
+            }
+            LineCap::Round => {
+                // Same thing for round caps.
+                tessellate_empty_round_cap(
+                    point.position,
+                    &self.options,
+                    &mut self.vertex,
+                    attributes,
+                    self.output,
+                )?;
+            }
+            _ => {}
+        }
+
+        Ok(())
+    }
+
+    fn points_are_too_close(&self, p0: Point, p1: Point) -> bool {
+        (p0 - p1).square_length() < self.square_merge_threshold
+    }
+
+    fn end_with_caps(&mut self, attributes: &dyn AttributeStore) -> Result<(), TessellationError> {
+        let count = self.point_buffer.count();
+
+        if self.may_need_empty_cap && count == 1 {
+            return self.tessellate_empty_cap(attributes);
+        }
+
+        if count >= 2 {
+            // Last edge.
+
+            // Add a fake fake point p2 aligned with p0 and p1 so that we can tessellate
+            // the join for p1.
+            let (p0, p1) = self.point_buffer.last_two_mut();
+            let mut p0 = *p0;
+            let mut p1 = *p1;
+
+            if self.options.variable_line_width.is_none() {
+                // TODO: this is a bit hacky: with the fixed width fast path we only compute the
+                // side point positions for joins, so we haven't gotten to that in the case of
+                // the last edge.
+                let tangent = (p1.position - p0.position).normalize();
+                let normal = vector(-tangent.y, tangent.x);
+
+                p1.side_points[Side::Positive].prev = p1.position + normal * p1.positive_width();
+                p1.side_points[Side::Negative].prev = p1.position - normal * p1.negative_width();
+
+            }
+
+            let is_first = count == 2;
+
+            tessellate_last_edge(
+                &p0,
+                &mut p1,
+                is_first,
+                &self.options,
+                &mut self.vertex,
+                attributes,
+                self.output,
+            )?;
+
+            self.sub_path_start_advancement = p1.advancement;
+
+            if count > 2 {
+                p0 = self.firsts[0];
+                p1 = self.firsts[1];
+            }
+
+            // First edge.
+            tessellate_first_edge(
+                &mut p0,
+                &p1,
+                &self.options,
+                &mut self.vertex,
+                attributes,
+                self.output,
+            )?;
+        }
+
+        Ok(())
+    }
+}
+
+impl<'l> StrokeBuilderImpl<'l> {
     pub(crate) fn begin(
         &mut self,
         position: Point,
@@ -506,339 +723,11 @@ impl<'l> StrokeBuilderImpl<'l> {
         });
     }
 
-    pub(crate) fn begin_fixed_width(
-        &mut self,
-        position: Point,
-        endpoint: EndpointId,
-        attributes: &dyn AttributeStore,
-    ) {
-        self.may_need_empty_cap = false;
-        self.fixed_width_step(
-            EndpointData {
-                position,
-                half_width: self.options.line_width * 0.5,
-                width: self.options.line_width,
-                alignment: self.options.alignment,
-                advancement: self.sub_path_start_advancement,
-                line_join: self.options.line_join,
-                src: VertexSource::Endpoint { id: endpoint },
-                ..Default::default()
-            },
-            attributes,
-        );
-    }
-
-    pub(crate) fn line_to_fixed_width(
-        &mut self,
-        to: Point,
-        endpoint: EndpointId,
-        attributes: &dyn AttributeStore,
-    ) {
-        self.fixed_width_step(
-            EndpointData {
-                position: to,
-                half_width: self.options.line_width * 0.5,
-                width: self.options.line_width,
-                alignment: self.options.alignment,
-                line_join: self.options.line_join,
-                src: VertexSource::Endpoint { id: endpoint },
-                ..Default::default()
-            },
-            attributes,
-        );
-    }
-
-    pub(crate) fn quadratic_bezier_to_fw(
-        &mut self,
-        curve: &QuadraticBezierSegment<f32>,
-        from_id: EndpointId,
-        to_id: EndpointId,
-        attributes: &dyn AttributeStore,
-    ) {
-        let half_width = self.options.line_width * 0.5;
-        flatten_quad(
-            curve,
-            self.options.tolerance,
-            &mut |position, t, is_flattening_step| {
-                let src = if t == 1.0 {
-                    VertexSource::Endpoint { id: to_id }
-                } else {
-                    VertexSource::Edge {
-                        from: from_id,
-                        to: to_id,
-                        t,
-                    }
-                };
-
-                self.fixed_width_step(
-                    EndpointData {
-                        position,
-                        half_width,
-                        line_join: self.options.line_join,
-                        alignment: self.options.alignment,
-                        width: self.options.line_width,
-                        src,
-                        is_flattening_step,
-                        ..Default::default()
-                    },
-                    attributes,
-                );
-            },
-        );
-    }
-
-    pub(crate) fn cubic_bezier_to_fw(
-        &mut self,
-        curve: &CubicBezierSegment<f32>,
-        from_id: EndpointId,
-        to_id: EndpointId,
-        attributes: &dyn AttributeStore,
-    ) {
-        let half_width = self.options.line_width * 0.5;
-        curve.for_each_flattened_with_t(self.options.tolerance, &mut |line, t| {
-            let is_flattening_step = t.end != 1.0;
-            let src = if is_flattening_step {
-                VertexSource::Edge {
-                    from: from_id,
-                    to: to_id,
-                    t: t.end,
-                }
-            } else {
-                VertexSource::Endpoint { id: to_id }
-            };
-
-            self.fixed_width_step(
-                EndpointData {
-                    position: line.to,
-                    half_width,
-                    line_join: self.options.line_join,
-                    width: self.options.line_width,
-                    alignment: self.options.alignment,
-                    src,
-                    is_flattening_step,
-                    ..Default::default()
-                },
-                attributes,
-            );
-        });
-    }
-
-    pub(crate) fn end(&mut self, close: bool, attributes: &dyn AttributeStore) {
-        self.may_need_empty_cap |= close && self.point_buffer.count() == 1;
-        let e = if close && self.point_buffer.count() > 2 {
-            self.close(attributes)
-        } else {
-            self.end_with_caps(attributes)
-        };
-
-        if let Err(e) = e {
+    #[cfg_attr(feature = "profiling", inline(never))]
+    pub(crate) fn step(&mut self, next: EndpointData, attributes: &dyn AttributeStore) {
+        if let Err(e) = self.step_impl(next, attributes) {
             self.error(e);
         }
-
-        self.point_buffer.clear();
-        self.firsts.clear();
-    }
-
-    pub(crate) fn build(self) -> TessellationResult {
-        if let Some(err) = self.error {
-            self.output.abort_geometry();
-            return Err(err);
-        }
-
-        self.output.end_geometry();
-
-        Ok(())
-    }
-
-    fn close(&mut self, attributes: &dyn AttributeStore) -> Result<(), TessellationError> {
-        if self.point_buffer.count() == 1 {
-            self.tessellate_empty_cap(attributes)?;
-        }
-
-        if self.point_buffer.count() <= 2 {
-            return Ok(());
-        }
-
-        assert!(!self.firsts.is_empty());
-
-        let mut p = self.firsts[0];
-        // Make sure we re-compute the advancement instead of using the one found at the
-        // beginning of the sub-path.
-        let advancement = p.advancement;
-        p.advancement = f32::NAN;
-        let segment_added = if self.options.variable_line_width.is_some() {
-            self.step_impl(p, attributes)?
-        } else {
-            self.fixed_width_step_impl(p, attributes)?
-        };
-
-        if !segment_added {
-            // The closing code relies on not skipping the edge from the first to
-            // the second point. In most case this is ensured by points not being
-            // added to self.firsts if they are not far enough apart. However there
-            // could still be a situation where the last point is placed in such
-            // a way that it is within merge range of both the first and second
-            // points.
-            // Fixing the position up ensures that even though we skip the edge to
-            // the first point, we don't skip the edge to the second one.
-            self.point_buffer.last_mut().position = p.position;
-        }
-
-        if self.firsts.len() >= 2 {
-            let p2 = self.firsts[1];
-            if self.options.variable_line_width.is_some() {
-                self.step_impl(p2, attributes)?;
-            } else {
-                self.fixed_width_step_impl(p2, attributes)?;
-            }
-
-            let (p0, p1) = self.point_buffer.last_two_mut();
-            // TODO: This is hacky: We re-create the first two vertices on the edge towards the second endpoint
-            // so that they use the advancement value of the start of the sub path instead of the end of the
-            // sub path as computed in the step_impl above.
-            self.vertex.src = p0.src;
-            self.vertex.position_on_path = p0.position;
-            self.vertex.half_width = p0.half_width;
-            self.vertex.advancement = advancement;
-            self.vertex.buffer_is_valid = false;
-
-            for side in [Side::Positive, Side::Negative] {
-                self.vertex.side = side;
-
-                let w = match (p0.alignment, side) {
-                    (StrokeAlignment::Center, _) => p0.half_width,
-                    (StrokeAlignment::Positive, Side::Positive) => p0.width,
-                    (StrokeAlignment::Negative, Side::Positive) => 0.0,
-                    (StrokeAlignment::Positive, Side::Negative) => 0.0,
-                    (StrokeAlignment::Negative, Side::Negative) => p0.width,
-                };
-
-                self.vertex.normal = if let Some(pos) = p0.side_points[side].single_vertex {
-                    (pos - p0.position) / if w != 0.0 { w } else { 1.0 } //.try_normalize().unwrap_or(vector(0.0, 0.0))
-                } else {
-                    (p0.side_points[side].next - p0.position) / if w != 0.0 { w } else { 1.0 } //.try_normalize().unwrap_or(vector(0.0, 0.0))
-                };
-
-                let vertex = self
-                    .output
-                    .add_stroke_vertex(StrokeVertex(&mut self.vertex, attributes))?;
-                p0.side_points[side].next_vertex = vertex;
-            }
-
-            add_edge_triangles(p0, p1, self.output);
-        }
-
-        Ok(())
-    }
-
-    #[cold]
-    fn tessellate_empty_cap(
-        &mut self,
-        attributes: &dyn AttributeStore,
-    ) -> Result<(), TessellationError> {
-        let point = self.point_buffer.get(0);
-        self.vertex.advancement = point.advancement;
-        self.vertex.src = point.src;
-        self.vertex.half_width = point.half_width;
-
-        match self.options.start_cap {
-            LineCap::Square => {
-                // Even if there is no edge, if we are using square caps we have to place a square
-                // at the current position.
-                tessellate_empty_square_cap(
-                    point.position,
-                    &mut self.vertex,
-                    attributes,
-                    self.output,
-                )?;
-            }
-            LineCap::Round => {
-                // Same thing for round caps.
-                tessellate_empty_round_cap(
-                    point.position,
-                    &self.options,
-                    &mut self.vertex,
-                    attributes,
-                    self.output,
-                )?;
-            }
-            _ => {}
-        }
-
-        Ok(())
-    }
-
-    fn points_are_too_close(&self, p0: Point, p1: Point) -> bool {
-        (p0 - p1).square_length() < self.square_merge_threshold
-    }
-
-    fn end_with_caps(&mut self, attributes: &dyn AttributeStore) -> Result<(), TessellationError> {
-        let count = self.point_buffer.count();
-
-        if self.may_need_empty_cap && count == 1 {
-            return self.tessellate_empty_cap(attributes);
-        }
-
-        if count >= 2 {
-            // Last edge.
-
-            // Add a fake fake point p2 aligned with p0 and p1 so that we can tessellate
-            // the join for p1.
-            let (p0, p1) = self.point_buffer.last_two_mut();
-            let mut p0 = *p0;
-            let mut p1 = *p1;
-
-            if self.options.variable_line_width.is_none() {
-                // TODO: this is a bit hacky: with the fixed width fast path we only compute the
-                // side point positions for joins, so we haven't gotten to that in the case of
-                // the last edge.
-                let tangent = (p1.position - p0.position).normalize();
-                let normal = vector(-tangent.y, tangent.x);
-
-                let (positive, negative) = match p1.alignment {
-                    StrokeAlignment::Center => (p1.half_width, p1.half_width),
-                    StrokeAlignment::Positive => (p1.width, 0.0),
-                    StrokeAlignment::Negative => (0.0, p1.width),
-                };
-
-                p1.side_points[Side::Positive].prev = p1.position + normal * positive;
-                p1.side_points[Side::Negative].prev = p1.position - normal * negative;
-
-                /*let n = vector(-tangent.y, tangent.x) * p1.half_width;
-                p1.side_points[Side::Positive].prev = p1.position + n;
-                p1.side_points[Side::Negative].prev = p1.position - n;*/
-            }
-
-            let is_first = count == 2;
-            tessellate_last_edge(
-                &p0,
-                &mut p1,
-                is_first,
-                &self.options,
-                &mut self.vertex,
-                attributes,
-                self.output,
-            )?;
-
-            self.sub_path_start_advancement = p1.advancement;
-
-            if count > 2 {
-                p0 = self.firsts[0];
-                p1 = self.firsts[1];
-            }
-
-            // First edge.
-            tessellate_first_edge(
-                &mut p0,
-                &p1,
-                &self.options,
-                &mut self.vertex,
-                attributes,
-                self.output,
-            )?;
-        }
-
-        Ok(())
     }
 
     pub(crate) fn step_impl(
@@ -883,6 +772,8 @@ impl<'l> StrokeBuilderImpl<'l> {
 
             self.vertex.src = join.src;
             self.vertex.position_on_path = join.position;
+            self.vertex.next_position_on_path = Some(next.position);
+            self.vertex.prev_position_on_path = Some(prev.position);
             self.vertex.half_width = join.half_width;
             self.vertex.advancement = join.advancement;
             self.vertex.buffer_is_valid = false;
@@ -975,15 +866,132 @@ impl<'l> StrokeBuilderImpl<'l> {
 
         Ok(true)
     }
+}
+
+#[allow(non_snake_case)]
+impl<'l> StrokeBuilderImpl<'l> {
+    pub(crate) fn begin__fixed_width(
+        &mut self,
+        position: Point,
+        endpoint: EndpointId,
+    ) {
+        self.may_need_empty_cap = false;
+
+        self.point_buffer.push(EndpointData {
+            position,
+            half_width: self.options.line_width * 0.5,
+            width: self.options.line_width,
+            alignment: self.options.alignment,
+            advancement: self.sub_path_start_advancement,
+            line_join: self.options.line_join,
+            src: VertexSource::Endpoint { id: endpoint },
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn line_to__fixed_width(
+        &mut self,
+        to: Point,
+        endpoint: EndpointId,
+        attributes: &dyn AttributeStore,
+    ) {
+        self.step__fixed_width(
+            EndpointData {
+                position: to,
+                half_width: self.options.line_width * 0.5,
+                width: self.options.line_width,
+                alignment: self.options.alignment,
+                line_join: self.options.line_join,
+                src: VertexSource::Endpoint { id: endpoint },
+                ..Default::default()
+            },
+            attributes,
+        );
+    }
+
+    pub(crate) fn quadratic_bezier_to__fixed_width(
+        &mut self,
+        curve: &QuadraticBezierSegment<f32>,
+        from_id: EndpointId,
+        to_id: EndpointId,
+        attributes: &dyn AttributeStore,
+    ) {
+        let half_width = self.options.line_width * 0.5;
+        flatten_quad(
+            curve,
+            self.options.tolerance,
+            &mut |position, t, is_flattening_step| {
+                let src = if t == 1.0 {
+                    VertexSource::Endpoint { id: to_id }
+                } else {
+                    VertexSource::Edge {
+                        from: from_id,
+                        to: to_id,
+                        t,
+                    }
+                };
+
+                self.step__fixed_width(
+                    EndpointData {
+                        position,
+                        half_width,
+                        line_join: self.options.line_join,
+                        alignment: self.options.alignment,
+                        width: self.options.line_width,
+                        src,
+                        is_flattening_step,
+                        ..Default::default()
+                    },
+                    attributes,
+                );
+            },
+        );
+    }
+
+    pub(crate) fn cubic_bezier_to__fixed_width(
+        &mut self,
+        curve: &CubicBezierSegment<f32>,
+        from_id: EndpointId,
+        to_id: EndpointId,
+        attributes: &dyn AttributeStore,
+    ) {
+        let half_width = self.options.line_width * 0.5;
+        curve.for_each_flattened_with_t(self.options.tolerance, &mut |line, t| {
+            let is_flattening_step = t.end != 1.0;
+            let src = if is_flattening_step {
+                VertexSource::Edge {
+                    from: from_id,
+                    to: to_id,
+                    t: t.end,
+                }
+            } else {
+                VertexSource::Endpoint { id: to_id }
+            };
+
+            self.step__fixed_width(
+                EndpointData {
+                    position: line.to,
+                    half_width,
+                    line_join: self.options.line_join,
+                    width: self.options.line_width,
+                    alignment: self.options.alignment,
+                    src,
+                    is_flattening_step,
+                    ..Default::default()
+                },
+                attributes,
+            );
+        });
+    }
 
     #[cfg_attr(feature = "profiling", inline(never))]
-    pub(crate) fn step(&mut self, next: EndpointData, attributes: &dyn AttributeStore) {
-        if let Err(e) = self.step_impl(next, attributes) {
+    pub(crate) fn step__fixed_width(&mut self, next: EndpointData, attributes: &dyn AttributeStore) {
+        if let Err(e) = self.step_impl__fixed_width(next, attributes) {
             self.error(e);
         }
     }
 
-    pub(crate) fn fixed_width_step_impl(
+    pub(crate) fn step_impl__fixed_width(
         &mut self,
         mut next: EndpointData,
         attributes: &dyn AttributeStore,
@@ -1016,18 +1024,9 @@ impl<'l> StrokeBuilderImpl<'l> {
 
                 let tangent = edge / length;
                 let normal = vector(-tangent.y, tangent.x);
-                let (positive, negative) = match next.alignment {
-                    StrokeAlignment::Center => (next.half_width, next.half_width),
-                    StrokeAlignment::Positive => (next.width, 0.0),
-                    StrokeAlignment::Negative => (0.0, next.width),
-                };
 
-                first.side_points[Side::Positive].next = first.position + normal * positive;
-                first.side_points[Side::Negative].next = first.position - normal * negative;
-
-                /*let n = vector(-tangent.y, tangent.x) * next.half_width;
-                first.side_points[Side::Positive].next = first.position + n;
-                first.side_points[Side::Negative].next = first.position - n;*/
+                first.side_points[Side::Positive].next = first.position + normal * next.positive_width();
+                first.side_points[Side::Negative].next = first.position - normal * next.negative_width();
             }
         }
 
@@ -1035,11 +1034,14 @@ impl<'l> StrokeBuilderImpl<'l> {
             let (prev, join) = self.point_buffer.last_two_mut();
 
             self.vertex.src = join.src;
+            self.vertex.prev_position_on_path = Some(prev.position);
+            self.vertex.next_position_on_path = Some(next.position);
             self.vertex.position_on_path = join.position;
             self.vertex.half_width = join.half_width;
             self.vertex.alignment = join.alignment;
             self.vertex.width = join.width;
             self.vertex.buffer_is_valid = false;
+
             // We can take the fast path if the join is a flattening step and
             // not at a sharp turn.
             let fast_path = if join.is_flattening_step {
@@ -1095,12 +1097,5 @@ impl<'l> StrokeBuilderImpl<'l> {
         self.point_buffer.push(next);
 
         Ok(true)
-    }
-
-    #[cfg_attr(feature = "profiling", inline(never))]
-    pub(crate) fn fixed_width_step(&mut self, next: EndpointData, attributes: &dyn AttributeStore) {
-        if let Err(e) = self.fixed_width_step_impl(next, attributes) {
-            self.error(e);
-        }
     }
 }

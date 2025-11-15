@@ -76,7 +76,7 @@ impl<'l> PathBuilder for StrokeBuilder<'l> {
             self.builder.begin(to, id, width, self.attrib_store);
             self.prev = (to, id, width);
         } else {
-            self.builder.begin_fixed_width(to, id, self.attrib_store);
+            self.builder.begin__fixed_width(to, id);
             self.prev = (to, id, self.builder.options.line_width);
         }
 
@@ -96,7 +96,7 @@ impl<'l> PathBuilder for StrokeBuilder<'l> {
             self.builder.line_to(to, id, width, self.attrib_store);
             self.prev = (to, id, width);
         } else {
-            self.builder.line_to_fixed_width(to, id, self.attrib_store);
+            self.builder.line_to__fixed_width(to, id, self.attrib_store);
             self.prev = (to, id, self.builder.options.line_width);
         }
 
@@ -129,7 +129,7 @@ impl<'l> PathBuilder for StrokeBuilder<'l> {
             self.prev = (to, to_id, end_width);
         } else {
             self.builder
-                .quadratic_bezier_to_fw(&curve, from_id, to_id, self.attrib_store);
+                .quadratic_bezier_to__fixed_width(&curve, from_id, to_id, self.attrib_store);
 
             self.prev = (to, to_id, self.builder.options.line_width);
         }
@@ -169,7 +169,7 @@ impl<'l> PathBuilder for StrokeBuilder<'l> {
             self.prev = (to, to_id, end_width);
         } else {
             self.builder
-                .cubic_bezier_to_fw(&curve, from_id, to_id, self.attrib_store);
+                .cubic_bezier_to__fixed_width(&curve, from_id, to_id, self.attrib_store);
 
             self.prev = (to, to_id, self.builder.options.line_width);
         }

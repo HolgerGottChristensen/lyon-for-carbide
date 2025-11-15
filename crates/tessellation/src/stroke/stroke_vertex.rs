@@ -3,8 +3,11 @@ use lyon_path::{Attributes, AttributeStore, Side};
 use crate::{StrokeAlignment, VertexSource};
 
 /// Extra vertex information from the `StrokeTessellator`.
+#[derive(Debug)]
 pub(crate) struct StrokeVertexData<'l> {
+    pub(crate) prev_position_on_path: Option<Point>,
     pub(crate) position_on_path: Point,
+    pub(crate) next_position_on_path: Option<Point>,
     pub(crate) half_width: f32,
     pub(crate) width: f32,
     pub(crate) alignment: StrokeAlignment,
@@ -17,6 +20,7 @@ pub(crate) struct StrokeVertexData<'l> {
 }
 
 /// Extra vertex information from the `StrokeTessellator` accessible when building vertices.
+#[derive(Debug)]
 pub struct StrokeVertex<'a, 'b>(
     pub(crate) &'b mut StrokeVertexData<'a>,
     pub(crate) &'b dyn AttributeStore,
@@ -27,9 +31,8 @@ impl<'a, 'b> StrokeVertex<'a, 'b> {
     #[inline]
     pub fn position(&self) -> Point {
         self.0.position_on_path + self.0.normal * match (self.0.alignment, self.0.side) {
-            (StrokeAlignment::Center, _) => {
-                self.0.half_width
-            }
+            (StrokeAlignment::Center, _) => self.0.half_width,
+
             (StrokeAlignment::Positive, Side::Positive) => self.0.width,
             (StrokeAlignment::Negative, Side::Positive) => 0.0,
 
@@ -51,6 +54,16 @@ impl<'a, 'b> StrokeVertex<'a, 'b> {
     #[inline]
     pub fn position_on_path(&self) -> Point {
         self.0.position_on_path
+    }
+
+    #[inline]
+    pub fn prev_position_on_path(&self) -> Option<Point> {
+        self.0.prev_position_on_path
+    }
+
+    #[inline]
+    pub fn next_position_on_path(&self) -> Option<Point> {
+        self.0.next_position_on_path
     }
 
     /// The line width at this vertex.

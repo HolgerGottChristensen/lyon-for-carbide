@@ -78,7 +78,8 @@ pub use crate::path_buffer::{PathBuffer, PathBufferSlice};
 pub use crate::polygon::{IdPolygon, Polygon};
 
 use core::fmt;
-use std::ops::{Index, IndexMut, Neg, Not};
+use core::fmt::Debug;
+use std::ops::{Index, IndexMut, Not};
 use math::Point;
 
 pub mod traits {
@@ -424,7 +425,7 @@ impl<'l> PositionStore for (&'l [Point], &'l [Point]) {
 ///
 /// This interface can be implemented by path objects themselves or via external
 /// data structures.
-pub trait AttributeStore {
+pub trait AttributeStore: Debug {
     /// Returns the endpoint's custom attributes as a slice of 32 bits floats.
     ///
     /// The size of the slice must be equal to the result of `num_attributes()`.
@@ -447,6 +448,7 @@ impl AttributeStore for () {
 }
 
 /// A view over a contiguous storage of custom attributes.
+#[derive(Debug)]
 pub struct AttributeSlice<'l> {
     data: &'l [f32],
     stride: usize,

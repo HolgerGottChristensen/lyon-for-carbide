@@ -1,6 +1,6 @@
 use core::f32::consts::PI;
 use lyon_path::{AttributeStore, LineJoin, Side};
-use lyon_path::math::vector;
+use lyon_path::math::{Point, point, vector};
 use crate::math_utils::compute_normal;
 use crate::stroke::EndpointData;
 use crate::stroke::stroke_vertex::{StrokeVertex, StrokeVertexData};
@@ -86,22 +86,14 @@ pub(crate) fn compute_join_side_positions_fixed_width(
     join.side_points[Side::Negative].prev = join.position - normal0 * negative;
     join.side_points[Side::Negative].next = join.position - normal1 * negative;
 
-    /*let n0 = vector(-prev_tangent.y, prev_tangent.x) * vertex.half_width;
-    let n1 = vector(-next_tangent.y, next_tangent.x) * vertex.half_width;
-    join.side_points[Side::Positive].prev = join.position + n0;
-    join.side_points[Side::Positive].next = join.position + n1;
-    join.side_points[Side::Negative].prev = join.position - n0;
-    join.side_points[Side::Negative].next = join.position - n1;*/
-
     if !fold {
         let miter_pos = [
             join.position + normal * positive,
             join.position - normal * negative,
-            //join.position + normal * vertex.half_width,
-            //join.position - normal * vertex.half_width,
         ];
 
         join.side_points[back_side].single_vertex = Some(miter_pos[back_side]);
+
         if unclipped_miter {
             join.side_points[front_side].single_vertex = Some(miter_pos[front_side]);
 
@@ -135,30 +127,46 @@ pub(crate) fn tessellate_join(
         // Tessellate the interior of the join.
         match side_needs_join {
             [true, true] => {
-                output.add_triangle(
+                StrokeGeometryBuilder::add_triangle(
+                    output,
                     join.side_points[Side::Positive].prev_vertex,
                     join.side_points[Side::Positive].next_vertex,
                     join.side_points[Side::Negative].next_vertex,
+                    point(0.0, 0.0),
+                    point(0.0, 0.0),
+                    0.0
                 );
 
-                output.add_triangle(
+                StrokeGeometryBuilder::add_triangle(
+                    output,
                     join.side_points[Side::Positive].prev_vertex,
                     join.side_points[Side::Negative].next_vertex,
                     join.side_points[Side::Negative].prev_vertex,
+                    point(0.0, 0.0),
+                    point(0.0, 0.0),
+                    0.0
                 );
             }
             [false, true] => {
-                output.add_triangle(
+                StrokeGeometryBuilder::add_triangle(
+                    output,
                     join.side_points[Side::Negative].prev_vertex,
                     join.side_points[Side::Positive].prev_vertex,
                     join.side_points[Side::Negative].next_vertex,
+                    point(0.0, 0.0),
+                    point(0.0, 0.0),
+                    0.0
                 );
             }
             [true, false] => {
-                output.add_triangle(
+                StrokeGeometryBuilder::add_triangle(
+                    output,
                     join.side_points[Side::Negative].prev_vertex,
                     join.side_points[Side::Positive].prev_vertex,
                     join.side_points[Side::Positive].next_vertex,
+                    point(0.0, 0.0),
+                    point(0.0, 0.0),
+                    0.0
                 );
             }
             [false, false] => {}
@@ -226,6 +234,9 @@ pub(crate) fn tessellate_round_join(
         end_vertex,
         num_subdivisions,
         vertex,
+        Point::new(0.0, 0.0),
+        Point::new(0.0, 0.0),
+        0.0,
         attributes,
         output,
     )
@@ -241,35 +252,26 @@ pub(crate) fn add_join_base_vertices(
 ) -> Result<(), TessellationError> {
     vertex.side = side;
 
-    /*let side = match side {
-        Side::Positive => Side::Positive,
-        Side::Negative => Side::Negative,
-    };*/
+    let width = match (join.alignment, side) {
+        (StrokeAlignment::Center, _) => join.half_width,
 
-    let (positive, negative) = match join.alignment {
-        StrokeAlignment::Center => (join.half_width, join.half_width),
-        StrokeAlignment::Positive => (join.width, 0.0),
-        StrokeAlignment::Negative => (0.0, join.width),
-    };
+        (StrokeAlignment::Positive, Side::Positive) => join.width,
+        (StrokeAlignment::Negative, Side::Positive) => 1.0,
 
-    let width = match side {
-        Side::Positive => positive,
-        Side::Negative => negative,
+        (StrokeAlignment::Positive, Side::Negative) => 1.0,
+        (StrokeAlignment::Negative, Side::Negative) => join.width,
     };
 
     if let Some(pos) = join.side_points[side].single_vertex {
-        vertex.normal = (pos - join.position) / if width != 0.0 { width } else { 1.0 };
-        //vertex.normal = (pos - join.position).try_normalize().unwrap_or(vector(0.0, 0.0));
+        vertex.normal = (pos - join.position) / width;
         let vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
         join.side_points[side].prev_vertex = vertex;
         join.side_points[side].next_vertex = vertex;
     } else {
-        vertex.normal = (join.side_points[side].prev - join.position) / if width != 0.0 { width } else { 1.0 };
-        //vertex.normal = (join.side_points[side].prev - join.position).try_normalize().unwrap_or(vector(0.0, 0.0));
+        vertex.normal = (join.side_points[side].prev - join.position) / width;
         let prev_vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
-        vertex.normal = (join.side_points[side].next - join.position) / if width != 0.0 { width } else { 1.0 };
-        //vertex.normal = (join.side_points[side].next - join.position).try_normalize().unwrap_or(vector(0.0, 0.0));
+        vertex.normal = (join.side_points[side].next - join.position) / width;
         let next_vertex = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
         join.side_points[side].prev_vertex = prev_vertex;

@@ -307,7 +307,7 @@ pub enum Orientation {
     Vertical,
 }
 
-/// Vertical or Horizontal.
+/// Center, Positive or Negative
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serialization", derive(Serialize, Deserialize))]
 pub enum StrokeAlignment {
@@ -633,6 +633,7 @@ impl From<VertexId> for usize {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct SimpleAttributeStore {
     data: Vec<f32>,
     num_attributes: usize,

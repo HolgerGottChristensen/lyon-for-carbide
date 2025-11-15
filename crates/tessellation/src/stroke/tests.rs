@@ -49,11 +49,23 @@ impl<'l> GeometryBuilder for SvgBuilder<'l> {
 
 impl<'l> StrokeGeometryBuilder for SvgBuilder<'l> {
     fn add_stroke_vertex(&mut self, vertex: StrokeVertex) -> Result<VertexId, GeometryBuilderError> {
+        let start = vertex.0.prev_position_on_path;
+        let middle = vertex.0.position_on_path;
+        let end = vertex.0.next_position_on_path;
+        if let Some(start) = start {
+            writeln!(&mut self.svg_lines, "    <line x1='{}' y1='{}' x2='{}' y2='{}' stroke='white' stroke-width='2'/>", start.x, start.y, middle.x, middle.y);
+            writeln!(&mut self.svg_lines, "    <line x1='{}' y1='{}' x2='{}' y2='{}' stroke='black'/>", start.x, start.y, middle.x, middle.y);
+        }
+        if let Some(end) = end {
+            writeln!(&mut self.svg_lines, "    <line x1='{}' y1='{}' x2='{}' y2='{}' stroke='white' stroke-width='2'/>", middle.x, middle.y, end.x, end.y);
+            writeln!(&mut self.svg_lines, "    <line x1='{}' y1='{}' x2='{}' y2='{}' stroke='black'/>", middle.x, middle.y, end.x, end.y);
+        }
         self.builder.add_stroke_vertex(vertex)
     }
 
-    fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {
-        writeln!(&mut self.svg_lines, "    <line x1='{}' y1='{}' x2='{}' y2='{}' stroke='black'/>", start.x, start.y, end.x, end.y);
+    fn add_triangle(&mut self, a: VertexId, b: VertexId, c: VertexId, start: Point, end: Point, offset: f32) {
+        GeometryBuilder::add_triangle(self, a, b, c);
+        //writeln!(&mut self.svg_lines, "    <line x1='{}' y1='{}' x2='{}' y2='{}' stroke='black'/>", start.x, start.y, end.x, end.y);
     }
 }
 
@@ -78,7 +90,7 @@ fn test_path(path: PathSlice, options: &StrokeOptions, expected_triangle_count: 
             let pc = self.builder.buffers().vertices[c.0 as usize];
             let threshold = -0.035; // Floating point errors :(
             assert!((pa - pb).cross(pc - pb) >= threshold);
-            self.builder.add_triangle(a, b, c);
+            GeometryBuilder::add_triangle(&mut self.builder, a, b, c);
         }
         fn abort_geometry(&mut self) {
             panic!();
@@ -98,8 +110,6 @@ fn test_path(path: PathSlice, options: &StrokeOptions, expected_triangle_count: 
             assert!(!attributes.advancement().is_nan());
             self.builder.add_stroke_vertex(attributes)
         }
-
-        fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {}
     }
 
     let mut buffers: VertexBuffers<Point, u16> = VertexBuffers::new();
@@ -150,6 +160,7 @@ fn test_line() {
     builder.begin(point(100.0, 100.0), &[]);
     builder.line_to(point(400.0, 100.0), &[]);
     builder.line_to(point(400.0, 400.0), &[]);
+    builder.line_to(point(100.0, 400.0), &[]);
     builder.end(false);
 
     /*builder.add_rounded_rectangle(
@@ -179,7 +190,8 @@ fn test_line() {
         &StrokeOptions::default()
             .with_line_width(40.0)
             .with_alignment(StrokeAlignment::Center)
-            .with_line_cap(LineCap::Round),
+            .with_line_join(LineJoin::Miter)
+            .with_line_cap(LineCap::Butt),
         "test.svg",
     );
 }
@@ -342,8 +354,6 @@ fn test_too_many_vertices() {
             self.max_vertices -= 1;
             Ok(VertexId(self.max_vertices))
         }
-
-        fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {}
     }
 
     let mut path = Path::builder().with_svg();
@@ -458,8 +468,6 @@ fn stroke_vertex_source_01() {
 
             Ok(VertexId(id))
         }
-
-        fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {}
     }
 }
 
@@ -519,8 +527,6 @@ fn test_triangle_winding() {
 
             Ok(id)
         }
-
-        fn add_triangle_direction(&mut self, start: Point, end: Point, offset: f32) {}
     }
 
     let mut path = Path::builder().with_svg();

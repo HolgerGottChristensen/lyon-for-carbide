@@ -242,6 +242,9 @@ pub(crate) fn tessellate_arc(
     vb: VertexId,
     num_recursions: u32,
     vertex: &mut StrokeVertexData,
+    start: Point,
+    end: Point,
+    offset: f32,
     attributes: &dyn AttributeStore,
     output: &mut dyn StrokeGeometryBuilder,
 ) -> Result<(), TessellationError> {
@@ -257,7 +260,7 @@ pub(crate) fn tessellate_arc(
 
     let vertex_id = output.add_stroke_vertex(StrokeVertex(vertex, attributes))?;
 
-    output.add_triangle(va, vertex_id, vb);
+    StrokeGeometryBuilder::add_triangle(output, va, vertex_id, vb, start, end, offset);
 
     tessellate_arc(
         (angle.0, mid_angle),
@@ -265,6 +268,9 @@ pub(crate) fn tessellate_arc(
         vertex_id,
         num_recursions - 1,
         vertex,
+        start,
+        end,
+        offset,
         attributes,
         output,
     )?;
@@ -274,6 +280,9 @@ pub(crate) fn tessellate_arc(
         vb,
         num_recursions - 1,
         vertex,
+        start,
+        end,
+        offset,
         attributes,
         output,
     )
